@@ -3,9 +3,11 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 import jwt
-from fastapi import HTTPException, Security
+from fastapi import Header, HTTPException, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt.exceptions import ExpiredSignatureError, InvalidTokenError
+
+from ..config import TOKEN_INTERNO
 
 
 JWT_SECRET = os.getenv("JWT_SECRET", "iceibank-chave-local-sprint1-2026")
@@ -58,6 +60,18 @@ async def validar_token_agencia(
     if dados.get("tipo") != "agencia":
         raise _erro_401("Token sem permissão de agência.")
     return dados
+
+
+async def validar_token_interno(
+    x_token_interno: str | None = Header(default=None, include_in_schema=False),
+) -> None:
+    """Protege as rotas que só outras agências deveriam chamar (Bully e 2PC).
+
+    O segredo é compartilhado entre as agências e enviado no cabeçalho
+    x-token-interno. compare_digest evita vazar o segredo pelo tempo de resposta.
+    """
+    if not x_token_interno or not secrets.compare_digest(x_token_interno, TOKEN_INTERNO):
+        raise HTTPException(401, "Token interno ausente ou inválido.")
 
 
 def _validar_token(credenciais: HTTPAuthorizationCredentials | None) -> dict:

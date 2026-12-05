@@ -13,3 +13,10 @@ __pycache__/
 # Sistema
 Thumbs.db
 desktop.ini
+
+# Sprint 4: segredos do docker compose, estado de teste e artefatos gerados
+.env
+agencia/data/*.json
+agencia/data/*.tmp
+agencia/data/falha-*
+serverless/build/

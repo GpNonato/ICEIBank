@@ -1,15 +1,16 @@
 import json
 from datetime import datetime, timezone
-from pathlib import Path
 from threading import Lock
+
+from ..config import DATA_DIR
 
 
 class RegistroEventos:
     def __init__(self, nome_agencia: str) -> None:
         self.nome_agencia = nome_agencia
-        pasta_dados = Path(__file__).resolve().parents[2] / "data"
-        pasta_dados.mkdir(parents=True, exist_ok=True)
-        self.caminho_arquivo = pasta_dados / f"eventos-{nome_agencia}.jsonl"
+        # Em containers, DATA_DIR é o volume: os logs sobrevivem a um reinício.
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        self.caminho_arquivo = DATA_DIR / f"eventos-{nome_agencia}.jsonl"
         self._lock = Lock()
 
     def registrar(self, tipo: str, timestamp_vetorial: list[int], detalhes: dict) -> dict:

@@ -12,6 +12,9 @@ from .services import authService
 router = APIRouter()
 protecao_usuario = [Depends(authService.validar_token_usuario)]
 protecao_agencia = [Depends(authService.validar_token_agencia)]
+# Rotas que só outras agências chamam (Bully e 2PC): segredo compartilhado no
+# cabeçalho x-token-interno.
+protecao_interna = [Depends(authService.validar_token_interno)]
 
 router.add_api_route("/auth/login", authController.login, methods=["POST"])
 router.add_api_route(
@@ -71,9 +74,16 @@ router.add_api_route(
     dependencies=protecao_agencia,
 )
 
-# Eleição de líder (Bully): mensagens trocadas entre as agências.
-router.add_api_route("/bully/eleicao", bullyController.receber_eleicao, methods=["POST"])
-router.add_api_route("/bully/coordenador", bullyController.receber_coordenador, methods=["POST"])
+# Eleição de líder (Bully): mensagens trocadas entre as agências (rotas internas).
+router.add_api_route(
+    "/bully/eleicao", bullyController.receber_eleicao,
+    methods=["POST"], dependencies=protecao_interna,
+)
+router.add_api_route(
+    "/bully/coordenador", bullyController.receber_coordenador,
+    methods=["POST"], dependencies=protecao_interna,
+)
+# Continua público: o app Flutter consulta a líder sem conhecer o segredo interno.
 router.add_api_route("/bully/lider", bullyController.consultar_lider, methods=["GET"])
 router.add_api_route("/bully/historico", bullyController.consultar_historico, methods=["GET"])
 # Eleição sob demanda: exige o token de usuário, pois é disparada pelo app.

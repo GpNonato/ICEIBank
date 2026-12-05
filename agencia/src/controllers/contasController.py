@@ -5,7 +5,13 @@ from ..config import LIMITE_SAQUE, agencia_responsavel, formatar_reais
 from ..models import CriarContaEntrada, SincronizacaoEntrada, TransferenciaEntrada, ValorEntrada
 from ..services.alertas import verificar_saldo_baixo
 from ..services.compararVetores import comparar_vetores
+from ..services.saldo import saldo_disponivel
 from .transferenciasController import transferir
+
+
+def visao(conta: dict) -> dict:
+    """Conta como o cliente a vê: saldo, quanto está reservado e quanto pode gastar."""
+    return {**conta, "reservado": conta.get("reservado", 0), "disponivel": saldo_disponivel(conta)}
 
 
 async def criar_conta(dados: CriarContaEntrada, request: Request):
@@ -16,14 +22,15 @@ async def criar_conta(dados: CriarContaEntrada, request: Request):
         raise HTTPException(409, "Conta já existe.")
 
     timestamp = estado.relogio.evento_local()
-    conta = {"id": dados.id, "nomeAluno": dados.nomeAluno, "saldo": dados.saldoInicial}
+    conta = {"id": dados.id, "nomeAluno": dados.nomeAluno, "saldo": dados.saldoInicial, "reservado": 0}
     estado.contas[dados.id] = conta
+    estado.duravel.salvar()
     estado.registro.registrar(
         "CRIAR_CONTA",
         timestamp,
         {"id": dados.id, "nomeAluno": dados.nomeAluno, "saldoInicial": dados.saldoInicial},
     )
-    return conta
+    return visao(conta)
 
 
 async def consultar_saldo(id_conta: int, request: Request):
@@ -32,7 +39,7 @@ async def consultar_saldo(id_conta: int, request: Request):
     if conta is None:
         raise HTTPException(404, "Conta não encontrada nesta agência.")
     # O app guarda este vetor e o devolve ao sincronizar uma operação feita offline.
-    return {**conta, "vetorAtual": estado.relogio.obter_vetor_atual()}
+    return {**visao(conta), "vetorAtual": estado.relogio.obter_vetor_atual()}
 
 
 async def depositar(id_conta: int, dados: ValorEntrada, request: Request):
@@ -42,11 +49,12 @@ async def depositar(id_conta: int, dados: ValorEntrada, request: Request):
         raise HTTPException(404, "Conta não encontrada nesta agência.")
     timestamp = estado.relogio.evento_local()
     conta["saldo"] += dados.valor
+    estado.duravel.salvar()
     estado.registro.registrar(
         "DEPOSITO", timestamp,
         {"id": id_conta, "valor": dados.valor, "novoSaldo": conta["saldo"]},
     )
-    return conta
+    return visao(conta)
 
 
 async def sacar(id_conta: int, dados: ValorEntrada, request: Request):
@@ -56,16 +64,18 @@ async def sacar(id_conta: int, dados: ValorEntrada, request: Request):
         raise HTTPException(404, "Conta não encontrada nesta agência.")
     if dados.valor > LIMITE_SAQUE:
         raise HTTPException(400, f"Limite de saque por operação: R$ {formatar_reais(LIMITE_SAQUE)}.")
-    if conta["saldo"] < dados.valor:
-        raise HTTPException(400, "Saldo insuficiente.")
+    # O que está reservado por uma transação 2PC em andamento não pode ser sacado.
+    if saldo_disponivel(conta) < dados.valor:
+        raise HTTPException(422, "Saldo insuficiente.")
     timestamp = estado.relogio.evento_local()
     conta["saldo"] -= dados.valor
+    estado.duravel.salvar()
     estado.registro.registrar(
         "SAQUE", timestamp,
         {"id": id_conta, "valor": dados.valor, "novoSaldo": conta["saldo"]},
     )
     await verificar_saldo_baixo(estado, conta)
-    return conta
+    return visao(conta)
 
 
 async def sincronizar_operacao_pendente(
@@ -78,8 +88,8 @@ async def sincronizar_operacao_pendente(
 
     # Reenvio de uma operação que já foi aplicada (ex.: a resposta se perdeu na
     # rede e o app tentou de novo): devolve o resultado anterior.
-    if dados.idOperacao and dados.idOperacao in estado.sincronizacoes_processadas:
-        return {**estado.sincronizacoes_processadas[dados.idOperacao], "repetida": True}
+    if dados.idOperacao and dados.idOperacao in estado.duravel.sincronizacoes:
+        return {**estado.duravel.sincronizacoes[dados.idOperacao], "repetida": True}
 
     vetor_atual = estado.relogio.obter_vetor_atual()
     if len(dados.vetorConhecido) != len(vetor_atual):
@@ -103,7 +113,7 @@ async def sincronizar_operacao_pendente(
                 "relacao": relacao,
                 "vetorConhecido": dados.vetorConhecido,
                 "vetorAtual": vetor_atual,
-                "contaAtual": conta,
+                "contaAtual": visao(conta),
             },
         )
 
@@ -116,13 +126,15 @@ async def sincronizar_operacao_pendente(
     if tipo == "DEPOSITO":
         timestamp = estado.relogio.evento_local()
         conta["saldo"] += dados.valor
+        estado.duravel.salvar()
     elif tipo == "SAQUE":
         if dados.valor > LIMITE_SAQUE:
             raise HTTPException(400, f"Limite de saque por operação: R$ {formatar_reais(LIMITE_SAQUE)}.")
-        if conta["saldo"] < dados.valor:
-            raise HTTPException(400, "Saldo insuficiente.")
+        if saldo_disponivel(conta) < dados.valor:
+            raise HTTPException(422, "Saldo insuficiente.")
         timestamp = estado.relogio.evento_local()
         conta["saldo"] -= dados.valor
+        estado.duravel.salvar()
     elif tipo == "TRANSFERENCIA":
         if dados.idDestino is None:
             raise HTTPException(400, "Informe a conta de destino da transferência.")
@@ -147,11 +159,12 @@ async def sincronizar_operacao_pendente(
         await verificar_saldo_baixo(estado, conta)
 
     resposta = {
-        **conta, **extra,
+        **visao(conta), **extra,
         "vetorAtual": estado.relogio.obter_vetor_atual(),
         "idOperacao": dados.idOperacao,
         "repetida": False,
     }
     if dados.idOperacao:
-        estado.sincronizacoes_processadas[dados.idOperacao] = resposta
+        estado.duravel.sincronizacoes[dados.idOperacao] = resposta
+        estado.duravel.salvar()
     return resposta

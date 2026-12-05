@@ -1,0 +1,13 @@
+.git
+.env
+**/.env
+**/__pycache__
+**/*.py[cod]
+agencia/.venv
+agencia/data
+app_mobile
+evidencias
+roteiros
+serverless
+localstack
+*.log

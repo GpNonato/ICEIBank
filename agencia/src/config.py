@@ -8,7 +8,7 @@ load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 OFFSET = 42
 NUMERO_AGENCIAS = 3
-PORTA_BASE = 4000 + OFFSET
+PORTA_BASE = int(os.getenv("PORTA_BASE", str(4000 + OFFSET)))
 LIMITE_SAQUE = float(os.getenv("LIMITE_SAQUE", "1000"))
 LIMITE_TRANSFERENCIA = float(os.getenv("LIMITE_TRANSFERENCIA", "1000"))
 LIMITE_SALDO_BAIXO = float(os.getenv("LIMITE_SALDO_BAIXO", "50"))
@@ -17,10 +17,26 @@ RABBITMQ_URL = os.getenv("RABBITMQ_URL")
 BULLY_HEARTBEAT_MS = int(os.getenv("BULLY_HEARTBEAT_MS", "3000"))
 BULLY_TIMEOUT_MS = int(os.getenv("BULLY_TIMEOUT_MS", "1000"))
 
+# Em containers, as agências se enxergam pelo nome do serviço (ex.: agencia-1).
+# Fora de containers, tudo é localhost.
+HOSTS = os.getenv("AGENCIAS_HOSTS", "localhost,localhost,localhost").split(",")
+
+# Onde ficam os arquivos que precisam sobreviver a um reinício (estado e logs).
+# Em containers, aponta para um volume (/dados).
+DATA_DIR = Path(os.getenv("DATA_DIR", str(Path(__file__).resolve().parents[1] / "data")))
+
+# Segredo compartilhado entre as agências para as rotas internas (Bully e 2PC).
+TOKEN_INTERNO = os.getenv("TOKEN_INTERNO", "")
+
+# AGENCIA_URL_<id> sobrescreve a URL completa de uma agência (útil na nuvem, onde
+# cada agência tem uma URL própria).
 AGENCIAS = [
-    {"id": 0, "url": f"http://localhost:{PORTA_BASE}"},
-    {"id": 1, "url": f"http://localhost:{PORTA_BASE + 1}"},
-    {"id": 2, "url": f"http://localhost:{PORTA_BASE + 2}"},
+    {
+        "id": id_agencia,
+        "url": os.getenv(f"AGENCIA_URL_{id_agencia}")
+        or f"http://{HOSTS[id_agencia]}:{PORTA_BASE + id_agencia}",
+    }
+    for id_agencia in range(NUMERO_AGENCIAS)
 ]
 
 

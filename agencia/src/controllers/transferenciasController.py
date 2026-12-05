@@ -49,16 +49,19 @@ async def transferir(dados: TransferenciaEntrada, request: Request):
     estado.transferencias_processadas[id_operacao] = {"status": "processando", "detalhes": detalhes}
     timestamp_debito = estado.relogio.evento_local()
     conta_origem["saldo"] -= dados.valor
+    estado.duravel.salvar()
     estado.registro.registrar("TRANSFERENCIA_DEBITO", timestamp_debito, detalhes)
 
     if agencia_destino == estado.id_agencia:
         conta_destino = estado.contas.get(dados.idDestino)
         if conta_destino is None:
             conta_origem["saldo"] += dados.valor
+            estado.duravel.salvar()
             estado.transferencias_processadas.pop(id_operacao, None)
             raise HTTPException(404, "Conta de destino não encontrada.")
         timestamp_credito = estado.relogio.evento_local()
         conta_destino["saldo"] += dados.valor
+        estado.duravel.salvar()
         estado.registro.registrar("TRANSFERENCIA_CREDITO", timestamp_credito, detalhes)
         await verificar_saldo_baixo(estado, conta_origem)
         return concluir(
@@ -83,6 +86,7 @@ async def transferir(dados: TransferenciaEntrada, request: Request):
         )
     except Exception as erro:
         conta_origem["saldo"] += dados.valor
+        estado.duravel.salvar()
         estado.transferencias_processadas.pop(id_operacao, None)
         estado.registro.registrar(
             "TRANSFERENCIA_FALHOU",
@@ -151,6 +155,7 @@ async def processar_credito_remoto(estado, mensagem: dict) -> None:
         raise mensageria.ErroProcessamento("conta não encontrada")
 
     conta["saldo"] += mensagem["valor"]
+    estado.duravel.salvar()
     estado.creditos_processados[id_operacao] = timestamp
     estado.registro.registrar("TRANSFERENCIA_CREDITO_REMOTO", timestamp, detalhes)
     await publicar_confirmacao(estado, mensagem, "creditado")

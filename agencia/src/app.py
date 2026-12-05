@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -9,7 +10,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .config import AGENCIAS, BULLY_HEARTBEAT_MS, BULLY_TIMEOUT_MS, NUMERO_AGENCIAS, obter_agencia
+from .config import (
+    AGENCIAS,
+    BULLY_HEARTBEAT_MS,
+    BULLY_TIMEOUT_MS,
+    NUMERO_AGENCIAS,
+    TOKEN_INTERNO,
+    obter_agencia,
+)
 from .controllers.transferenciasController import (
     descartar_mensagem,
     processar_confirmacao,
@@ -17,6 +25,7 @@ from .controllers.transferenciasController import (
 )
 from .routes import router
 from .services import authService, mensageria
+from .services.armazenamento import EstadoDuravel
 from .services.bullyService import ServicoBully
 from .services.eventLog import RegistroEventos
 from .services.vectorClock import RelogioVetorial
@@ -26,6 +35,9 @@ id_agencia = int(os.getenv("AGENCIA_ID", "0"))
 agencia_config = obter_agencia(id_agencia)
 if agencia_config is None:
     raise RuntimeError(f"Agência {id_agencia} não configurada em config.py")
+if not TOKEN_INTERNO:
+    print("Defina TOKEN_INTERNO (segredo compartilhado entre as agências).", file=sys.stderr)
+    sys.exit(1)
 
 
 class RespostaJSON(JSONResponse):
@@ -38,15 +50,16 @@ class RespostaJSON(JSONResponse):
 async def ciclo_de_vida(app: FastAPI):
     # Consumidor: processa créditos vindos de outras agências e as confirmações
     # de crédito das transferências que esta agência publicou.
-    await mensageria.assinar(
-        id_agencia,
-        {
-            "creditar": lambda mensagem: processar_credito_remoto(app.state, mensagem),
-            "confirmacao": lambda mensagem: processar_confirmacao(app.state, mensagem),
-        },
-        lambda chave, mensagem, erro: descartar_mensagem(app.state, chave, mensagem, erro),
-    )
-    print(f"[Agência {id_agencia}] consumindo fila-agencia-{id_agencia}", flush=True)
+    if mensageria.CONFIGURADO:
+        await mensageria.assinar(
+            id_agencia,
+            {
+                "creditar": lambda mensagem: processar_credito_remoto(app.state, mensagem),
+                "confirmacao": lambda mensagem: processar_confirmacao(app.state, mensagem),
+            },
+            lambda chave, mensagem, erro: descartar_mensagem(app.state, chave, mensagem, erro),
+        )
+        print(f"[Agência {id_agencia}] consumindo fila-agencia-{id_agencia}", flush=True)
     yield
     app.state.bully.parar()
     await mensageria.fechar()
@@ -63,10 +76,12 @@ app = FastAPI(
 app.state.id_agencia = id_agencia
 app.state.relogio = RelogioVetorial(id_agencia, NUMERO_AGENCIAS)
 app.state.registro = RegistroEventos(f"agencia-{id_agencia}")
-app.state.contas = {}
+# Contas, reservas e transações vivem em disco (gravação atômica). app.state.contas
+# é o mesmo dicionário de duravel.contas: toda mudança de saldo chama duravel.salvar().
+app.state.duravel = EstadoDuravel(id_agencia)
+app.state.contas = app.state.duravel.contas
 app.state.transferencias_processadas = {}
 app.state.creditos_processados = {}
-app.state.sincronizacoes_processadas = {}
 app.state.bully = ServicoBully(id_agencia, app.state.relogio, app.state.registro)
 
 app.add_middleware(

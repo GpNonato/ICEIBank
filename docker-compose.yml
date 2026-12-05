@@ -1,0 +1,46 @@
+services:
+  agencia-0:
+    build: &build
+      context: .
+      dockerfile: agencia/Dockerfile
+    environment: &comum
+      AGENCIA_ID: "0"
+      FALHA_2PC: "${FALHA_2PC_0:-}"
+      TOKEN_INTERNO: ${TOKEN_INTERNO:?defina TOKEN_INTERNO no arquivo .env}
+      # Mesmas portas de antes (OFFSET 42): o frontend e o app Flutter continuam funcionando.
+      PORTA_BASE: "4042"
+      AGENCIAS_HOSTS: agencia-0,agencia-1,agencia-2
+      # Opcional: alertas de saldo baixo e auditoria (CloudAMQP). Vazio desliga.
+      RABBITMQ_URL: ${RABBITMQ_URL:-}
+      # Nuvem local (Parte F). Com SNS_TOPIC_ARN vazio, a agência não publica eventos.
+      AWS_ENDPOINT_URL: http://localstack:4566
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      SNS_TOPIC_ARN: ${SNS_TOPIC_ARN:-}
+    ports: ["4042:4042"]
+    volumes: ["dados-0:/dados"]
+    restart: on-failure
+  agencia-1:
+    build: *build
+    environment:
+      <<: *comum
+      AGENCIA_ID: "1"
+      FALHA_2PC: "${FALHA_2PC_1:-}"
+    ports: ["4043:4043"]
+    volumes: ["dados-1:/dados"]
+    restart: on-failure
+  agencia-2:
+    build: *build
+    environment:
+      <<: *comum
+      AGENCIA_ID: "2"
+      FALHA_2PC: "${FALHA_2PC_2:-}"
+    ports: ["4044:4044"]
+    volumes: ["dados-2:/dados"]
+    restart: on-failure
+
+volumes:
+  dados-0:
+  dados-1:
+  dados-2:

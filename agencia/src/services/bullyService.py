@@ -6,6 +6,7 @@ from threading import Lock
 import httpx
 
 from ..config import AGENCIAS, BULLY_HEARTBEAT_MS, BULLY_TIMEOUT_MS, obter_agencia
+from .clienteInterno import cliente_interno
 
 
 # Configuráveis por variável de ambiente (padrões: 1 s de timeout e heartbeat a cada 3 s).
@@ -49,7 +50,8 @@ class ServicoBully:
         return [agencia for agencia in AGENCIAS if agencia["id"] > self.id_agencia]
 
     def _cliente(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(trust_env=False, timeout=TIMEOUT_SEGUNDOS)
+        # As mensagens do Bully levam o token interno (rotas protegidas desde o Sprint 4).
+        return cliente_interno(TIMEOUT_SEGUNDOS)
 
     def _em_segundo_plano(self, corrotina) -> None:
         tarefa = asyncio.create_task(corrotina)
