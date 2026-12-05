@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import sys
@@ -18,15 +19,12 @@ from .config import (
     TOKEN_INTERNO,
     obter_agencia,
 )
-from .controllers.transferenciasController import (
-    descartar_mensagem,
-    processar_confirmacao,
-    processar_credito_remoto,
-)
 from .routes import router
 from .services import authService, mensageria
+from .services.alertas import verificar_saldo_baixo
 from .services.armazenamento import EstadoDuravel
 from .services.bullyService import ServicoBully
+from .services.coordenador import Coordenador
 from .services.participante import Participante
 from .services.eventLog import RegistroEventos
 from .services.vectorClock import RelogioVetorial
@@ -49,21 +47,13 @@ class RespostaJSON(JSONResponse):
 
 @asynccontextmanager
 async def ciclo_de_vida(app: FastAPI):
-    # Consumidor: processa créditos vindos de outras agências e as confirmações
-    # de crédito das transferências que esta agência publicou.
-    if mensageria.CONFIGURADO:
-        await mensageria.assinar(
-            id_agencia,
-            {
-                "creditar": lambda mensagem: processar_credito_remoto(app.state, mensagem),
-                "confirmacao": lambda mensagem: processar_confirmacao(app.state, mensagem),
-            },
-            lambda chave, mensagem, erro: descartar_mensagem(app.state, chave, mensagem, erro),
-        )
-        print(f"[Agência {id_agencia}] consumindo fila-agencia-{id_agencia}", flush=True)
+    # Desde o Sprint 4 as transferências entre agências usam 2PC (HTTP síncrono entre
+    # as agências), não mais o crédito assíncrono pelo RabbitMQ. O broker continua
+    # opcional, só para os alertas de saldo baixo e a auditoria.
     yield
     app.state.bully.parar()
     app.state.participante.parar()
+    app.state.coordenador.parar()
     await mensageria.fechar()
 
 
@@ -82,10 +72,18 @@ app.state.registro = RegistroEventos(f"agencia-{id_agencia}")
 # é o mesmo dicionário de duravel.contas: toda mudança de saldo chama duravel.salvar().
 app.state.duravel = EstadoDuravel(id_agencia)
 app.state.contas = app.state.duravel.contas
-app.state.transferencias_processadas = {}
-app.state.creditos_processados = {}
 app.state.bully = ServicoBully(id_agencia, app.state.relogio, app.state.registro)
-app.state.participante = Participante(id_agencia, app.state.relogio, app.state.registro, app.state.duravel)
+app.state.participante = Participante(
+    id_agencia, app.state.relogio, app.state.registro, app.state.duravel,
+    # Débito aplicado pelo COMMIT: dispara o alerta de saldo baixo (Sprint 2) sem
+    # segurar a resposta do participante.
+    ao_debitar=lambda conta: asyncio.get_running_loop().create_task(verificar_saldo_baixo(app.state, conta)),
+)
+app.state.coordenador = Coordenador(id_agencia, app.state.relogio, app.state.registro, app.state.duravel)
+
+# Recuperação ANTES de aceitar requisições: decide o destino das transações que esta
+# agência coordenava quando caiu (aborto presumido para as que não tinham decisão).
+app.state.coordenador.recuperar()
 
 app.add_middleware(
     CORSMiddleware,
@@ -173,6 +171,8 @@ class ServidorAgencia(uvicorn.Server):
         # Transações em que esta agência votou SIM e não sabe o desfecho: pergunta
         # ao coordenador periodicamente até descobrir.
         app.state.participante.iniciar_resolucao()
+        # Decisões já gravadas que algum participante ainda não confirmou.
+        app.state.coordenador.iniciar_reentrega()
         # A agência já aceita conexões: dispara a própria eleição para descobrir
         # (ou estabelecer) quem é a líder.
         app.state.bully.iniciar()

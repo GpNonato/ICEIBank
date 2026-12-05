@@ -97,6 +97,18 @@ router.add_api_route(
     methods=["POST"], dependencies=protecao_interna,
 )
 router.add_api_route(
+    "/2pc/coordenar", transferenciasController.coordenar_a_requisicao,
+    methods=["POST"], dependencies=protecao_interna,
+)
+router.add_api_route(
+    "/2pc/status/{tx_id}", protocoloController.status,
+    methods=["GET"], dependencies=protecao_interna,
+)
+router.add_api_route(
+    "/2pc/transferencias/{id_operacao}", transferenciasController.consultar_transferencia_interna,
+    methods=["GET"], dependencies=protecao_interna,
+)
+router.add_api_route(
     "/2pc/transacoes", protocoloController.transacoes,
     methods=["GET"], dependencies=protecao_interna,
 )

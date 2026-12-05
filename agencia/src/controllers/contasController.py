@@ -6,7 +6,7 @@ from ..models import CriarContaEntrada, SincronizacaoEntrada, TransferenciaEntra
 from ..services.alertas import verificar_saldo_baixo
 from ..services.compararVetores import comparar_vetores
 from ..services.saldo import saldo_disponivel
-from .transferenciasController import transferir
+from .transferenciasController import executar_transferencia
 
 
 def visao(conta: dict) -> dict:
@@ -140,13 +140,16 @@ async def sincronizar_operacao_pendente(
             raise HTTPException(400, "Informe a conta de destino da transferência.")
         # A comparação de vetores é a mesma; quando aprovada, a transferência segue
         # o fluxo normal (local ou publicada para a agência de destino).
-        extra["transferencia"] = await transferir(
+        status, resultado = await executar_transferencia(
+            estado,
             TransferenciaEntrada(
                 idOrigem=id_conta, idDestino=dados.idDestino,
                 valor=dados.valor, idOperacao=dados.idOperacao,
             ),
-            request,
         )
+        if status != 200:
+            raise HTTPException(status, resultado.get("erro", "Transferência não realizada."))
+        extra["transferencia"] = resultado
         detalhes["idDestino"] = dados.idDestino
         timestamp = estado.relogio.evento_local()
     else:

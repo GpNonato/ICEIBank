@@ -18,11 +18,12 @@ class Participante:
     acontecem juntas.
     """
 
-    def __init__(self, id_agencia: int, relogio, registro, duravel) -> None:
+    def __init__(self, id_agencia: int, relogio, registro, duravel, ao_debitar=None) -> None:
         self.id_agencia = id_agencia
         self.relogio = relogio
         self.registro = registro
         self.duravel = duravel
+        self.ao_debitar = ao_debitar
         self._avisou_bloqueio: set[str] = set()
         self._resolvendo = False
         self._tarefa: asyncio.Task | None = None
@@ -83,6 +84,7 @@ class Participante:
             return {"erro": "Transação desconhecida por este participante."}
 
         falhar("participante-antes-de-aplicar")  # caiu com a decisão em mãos, sem aplicá-la
+        debitadas = []
         for p in minhas:
             if p["estado"] != "PREPARADO":
                 continue  # já aplicada (decisão repetida) ou votou NAO
@@ -92,6 +94,7 @@ class Participante:
                 if tipo == "DEBITO":
                     conta["saldo"] -= valor
                     conta["reservado"] -= valor
+                    debitadas.append(conta)
                 else:
                     conta["saldo"] += valor
                 p["estado"] = "COMMITADO"
@@ -104,6 +107,9 @@ class Participante:
                 {"txId": tx_id, "tipo": tipo, "idConta": p["operacao"]["idConta"], "valor": valor},
             )
         self.duravel.salvar()  # saldo, reserva e estado da transação mudam juntos, de forma atômica
+        if self.ao_debitar:
+            for conta in debitadas:
+                self.ao_debitar(conta)
         return {"ok": True, "vetorEnvio": self.relogio.ao_enviar()}
 
     async def resolver_em_duvida(self) -> None:
