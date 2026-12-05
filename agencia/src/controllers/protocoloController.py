@@ -29,5 +29,10 @@ async def transacoes(request: Request):
         "lider": estado.bully.obter_lider_atual(),
         "coordenacoes": list(estado.duravel.coordenacoes.values()),
         "participacoes": list(estado.duravel.participacoes.values()),
+        # Saldo e reserva de cada conta, para conferir o invariante nos testes de falha.
+        "contas": [
+            {"id": c["id"], "saldo": c["saldo"], "reservado": c.get("reservado", 0)}
+            for c in estado.duravel.contas.values()
+        ],
         "vetor": estado.relogio.obter_vetor_atual(),
     }
