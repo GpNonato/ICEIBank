@@ -122,6 +122,17 @@ class ServicoBully:
         self._em_segundo_plano(self.iniciar_eleicao())
 
     def receber_coordenador(self, lider_id: int, vetor_recebido: list[int]) -> None:
+        # Regra do Bully: um líder com ID MENOR que o meu não vale. Isso acontece
+        # quando uma agência sobe antes das outras e se autoproclama líder, e o
+        # anúncio chega depois de eu (ID maior) já ter assumido. Em vez de aceitar,
+        # disputo a liderança (e venço, pois meu ID é maior).
+        if lider_id < self.id_agencia:
+            vetor = self.relogio.ao_receber(vetor_recebido)
+            self.registro.registrar(
+                "LIDER_MENOR_REJEITADO", vetor, {"liderId": lider_id, "agencia": self.id_agencia},
+            )
+            self._em_segundo_plano(self.iniciar_eleicao())
+            return
         with self._lock:
             self._lider_atual = lider_id
             self._registrar_historico(lider_id, f"anunciada pela Agência {lider_id}")

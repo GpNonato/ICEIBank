@@ -36,6 +36,25 @@ class EleicaoEntrada(BaseModel):
     vetorEnvio: list[int]
 
 
+class OperacaoParticipante(BaseModel):
+    tipo: str  # DEBITO ou CREDITO
+    idConta: int
+    valor: float
+
+
+class PrepararEntrada(BaseModel):
+    txId: str
+    operacao: OperacaoParticipante
+    coordenador: int
+    vetorEnvio: list[int] | None = None
+
+
+class DecidirEntrada(BaseModel):
+    txId: str
+    decisao: str  # COMMIT ou ABORT
+    vetorEnvio: list[int] | None = None
+
+
 class CoordenadorEntrada(BaseModel):
     liderId: int
     vetorEnvio: list[int]

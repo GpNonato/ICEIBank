@@ -27,6 +27,7 @@ from .routes import router
 from .services import authService, mensageria
 from .services.armazenamento import EstadoDuravel
 from .services.bullyService import ServicoBully
+from .services.participante import Participante
 from .services.eventLog import RegistroEventos
 from .services.vectorClock import RelogioVetorial
 
@@ -62,6 +63,7 @@ async def ciclo_de_vida(app: FastAPI):
         print(f"[Agência {id_agencia}] consumindo fila-agencia-{id_agencia}", flush=True)
     yield
     app.state.bully.parar()
+    app.state.participante.parar()
     await mensageria.fechar()
 
 
@@ -83,6 +85,7 @@ app.state.contas = app.state.duravel.contas
 app.state.transferencias_processadas = {}
 app.state.creditos_processados = {}
 app.state.bully = ServicoBully(id_agencia, app.state.relogio, app.state.registro)
+app.state.participante = Participante(id_agencia, app.state.relogio, app.state.registro, app.state.duravel)
 
 app.add_middleware(
     CORSMiddleware,
@@ -167,6 +170,9 @@ class ServidorAgencia(uvicorn.Server):
         await super().startup(sockets=sockets)
         if self.should_exit:
             return
+        # Transações em que esta agência votou SIM e não sabe o desfecho: pergunta
+        # ao coordenador periodicamente até descobrir.
+        app.state.participante.iniciar_resolucao()
         # A agência já aceita conexões: dispara a própria eleição para descobrir
         # (ou estabelecer) quem é a líder.
         app.state.bully.iniciar()

@@ -5,6 +5,7 @@ from .controllers import (
     bullyController,
     contasController,
     extrasController,
+    protocoloController,
     transferenciasController,
 )
 from .services import authService
@@ -86,6 +87,19 @@ router.add_api_route(
 # Continua público: o app Flutter consulta a líder sem conhecer o segredo interno.
 router.add_api_route("/bully/lider", bullyController.consultar_lider, methods=["GET"])
 router.add_api_route("/bully/historico", bullyController.consultar_historico, methods=["GET"])
+# Two-Phase Commit (rotas internas): votação, decisão e estado das transações.
+router.add_api_route(
+    "/2pc/preparar", protocoloController.preparar,
+    methods=["POST"], dependencies=protecao_interna,
+)
+router.add_api_route(
+    "/2pc/decidir", protocoloController.decidir,
+    methods=["POST"], dependencies=protecao_interna,
+)
+router.add_api_route(
+    "/2pc/transacoes", protocoloController.transacoes,
+    methods=["GET"], dependencies=protecao_interna,
+)
 # Eleição sob demanda: exige o token de usuário, pois é disparada pelo app.
 router.add_api_route(
     "/bully/eleicao/forcar", bullyController.forcar_eleicao,
