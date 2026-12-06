@@ -24,8 +24,10 @@ INTERVALO_RESOLUCAO_MS = 3000
 INTERVALO_REENTREGA_MS = 3000
 
 # Em containers, as agências se enxergam pelo nome do serviço (ex.: agencia-1).
-# Fora de containers, tudo é localhost.
-HOSTS = os.getenv("AGENCIAS_HOSTS", "localhost,localhost,localhost").split(",")
+# Fora de containers, 127.0.0.1: no Windows, "localhost" tenta IPv6 (::1) antes e
+# cada chamada entre agências perdia centenas de milissegundos, o suficiente para
+# estourar o prazo do voto no 2PC.
+HOSTS = os.getenv("AGENCIAS_HOSTS", "127.0.0.1,127.0.0.1,127.0.0.1").split(",")
 
 # Onde ficam os arquivos que precisam sobreviver a um reinício (estado e logs).
 # Em containers, aponta para um volume (/dados).
