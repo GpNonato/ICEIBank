@@ -301,3 +301,196 @@ O intervalo do heartbeat e o timeout podem ser alterados pelas variáveis BULLY_
 ## Declaração de uso de IA
 
 Foi utilizada IA para apoiar a implementação do Sprint 3, a captura das evidências e a revisão das respostas.
+
+# Respostas — Sprint 4: ICEIBank
+
+## Parte A — Persistência, containers e rotas internas protegidas
+
+### Decisões de implementação
+
+O estado de cada agência fica em um único arquivo JSON no volume `/dados`, gravado num temporário e depois renomeado. As rotas internas do Bully e do 2PC exigem o cabeçalho `x-token-interno`, e as agências mantêm as portas 4042 a 4044 no Docker.
+
+No teste, as três agências subiram `healthy` e elegeram a Agência 2. A chamada sem token recebeu 401 e, depois de reiniciar a Agência 0, a conta continuou com saldo 1050.
+
+### 1. Por que gravar num temporário e depois renomear?
+
+Porque a troca de nome é atômica: o arquivo fica com a versão antiga inteira ou com a nova inteira. Escrevendo por cima, uma queda no meio deixaria um JSON cortado, e a agência não conseguiria carregar o estado ao voltar.
+
+### 2. E se o volume fosse removido?
+
+O container voltaria com o disco vazio e todas as contas sumiriam. No meio de um 2PC, um participante esqueceria que votou SIM e que reservou o dinheiro, e um lado poderia aplicar a transferência enquanto o outro não.
+
+### 3. O relógio vetorial reiniciado pode violar a causalidade?
+
+Pode. Se a agência estava em [8, 2, 5] e volta a [0, 0, 0], seus próximos eventos parecem anteriores aos que ela já tinha registrado. Nos testes, a Agência 1 voltou de uma queda registrando eventos com vetor [0, 3, 0]. A correção é gravar o vetor junto com o estado e recarregá-lo ao subir.
+
+### 4. Quais são os limites do token compartilhado?
+
+É um único segredo para todas as agências, então quem o descobrir pode chamar qualquer rota interna, inclusive mandar um COMMIT falso. Ele também trafega sem criptografia. Seria melhor usar TLS mútuo, com um certificado por agência, e deixar as rotas internas numa rede privada.
+
+## Parte B — O participante do 2PC
+
+### Decisões de implementação
+
+A checagem do saldo disponível e a reserva acontecem sem intercalar com outra requisição, porque rodam no event loop sem pausas no meio. A falha injetada derruba o processo na hora com `os._exit(1)`.
+
+No teste, o voto SIM reservou R$ 100, o COMMIT enviado duas vezes debitou uma vez só, e o ABORT liberou a reserva sem mudar o saldo.
+
+### 1. Por que gravar a promessa antes de responder SIM?
+
+Porque o SIM é um compromisso. Se a agência respondesse e caísse antes de gravar, voltaria sem lembrar da transação, e o coordenador poderia decidir COMMIT com o débito nunca aplicado.
+
+### 2. O que significa ser idempotente aqui?
+
+Receber a mesma mensagem mais de uma vez tem o mesmo efeito de recebê-la uma vez. Isso é obrigatório porque o coordenador reenvia quando a resposta se perde, e sem idempotência cada reenvio debitaria de novo.
+
+### 3. Por que o participante não pode abortar sozinho depois do SIM?
+
+Porque o coordenador pode já ter decidido COMMIT e o outro participante pode já ter aplicado o crédito. Depois do SIM, a decisão deixa de ser dele.
+
+### 4. Por que reservar em vez de debitar na fase 1?
+
+Porque a transação ainda pode ser abortada. Sem reserva, duas transferências de R$ 800 de uma conta com R$ 1000 receberiam SIM e a conta ficaria negativa. Com a reserva, a segunda vê só R$ 200 disponíveis e vota NAO.
+
+## Parte C — O coordenador, a recuperação e a nova transferir
+
+### Decisões de implementação
+
+O coordenador pede os votos em paralelo com timeout de 2 segundos, grava a decisão e depois a envia. Decisões não confirmadas são reenviadas a cada 3 segundos, e o `idOperacao` do app continua evitando transferências repetidas.
+
+No teste no Docker, a transferência de R$ 100 pedida à Agência 0 foi coordenada pela Agência 2 e concluiu com COMMIT. Transferências com saldo insuficiente e para a conta 99 voltaram 422 com ABORT, sem mudar os saldos.
+
+### 1. Por que gravar a decisão antes de comunicá-la?
+
+Porque, depois que um participante recebe a decisão, ela não pode mudar. Se o coordenador enviasse COMMIT e caísse antes de gravar, ao voltar ele responderia ABORT pelo aborto presumido, e cada participante faria uma coisa.
+
+### 2. Por que o aborto presumido é seguro, mas presumir COMMIT não seria?
+
+Sem decisão gravada, nenhum participante recebeu COMMIT, então abortar só libera reservas. Presumir COMMIT seria errado porque algum participante pode ter votado NAO ou nem ter reservado o valor.
+
+### 3. A mesma agência pode ser coordenadora e participante?
+
+Pode. Cada papel guarda o seu próprio registro, e o coordenador fala com o participante pelas mesmas rotas, mesmo sendo a própria agência. Foi o caso da transferência da conta 2 para a conta 0.
+
+### 4. O que o 2PC garante que o Sprint 2 não garantia?
+
+No Sprint 2 o débito era aplicado antes de o crédito ser entregue, e uma falha fazia o dinheiro sumir. Com o 2PC, ou as duas operações acontecem ou nenhuma acontece. O custo é mais latência e menos disponibilidade, porque a transferência depende de todas as agências envolvidas estarem no ar.
+
+## Parte D — Testes de falha
+
+Os cenários rodaram no Docker Compose com reinício automático. A falha foi ativada recriando só a agência alvo com a variável `FALHA_2PC`. As contas tinham saldos 950, 600 e 300, somando R$ 1850, e a líder era a Agência 2.
+
+### Cenário 1: participante fora do ar na fase 1
+
+- **O que foi feito:** a Agência 1 foi parada e foi pedida uma transferência da conta 0 para a 1.
+- **Esperado:** ABORT por timeout, sem débito.
+- **Observado:** 422 com "Agência 1 não respondeu a tempo". Quando a agência voltou, a líder registrou `2PC_DECISAO_ENVIADA {'para': 1, 'decisao': 'ABORT'}` e `2PC_CONCLUIDA`.
+- **Invariante:** soma 1850, nenhuma reserva.
+
+### Cenário 2: participante cai depois de votar
+
+- **O que foi feito:** a Agência 1 caiu logo depois de votar SIM em uma transferência da conta 1 para a 2.
+- **Esperado:** o coordenador decide ABORT, e a agência descobre isso ao voltar.
+- **Observado:** a líder registrou `2PC_VOTO_TIMEOUT` e `2PC_DECISAO_ABORT`. O Docker reiniciou a Agência 1, que registrou `2PC_RESOLVIDA_POR_CONSULTA` com ABORT.
+- **Invariante:** soma 1850, conta 1 sem reserva.
+
+### Cenário 3: coordenador cai antes de decidir
+
+- **O que foi feito:** a líder caiu depois de receber os dois votos SIM.
+- **Esperado:** os participantes ficam em dúvida e liberam as reservas quando a líder volta.
+- **Observado:** o cliente recebeu 503 e as Agências 0 e 1 registraram `2PC_BLOQUEADA_AGUARDANDO_COORDENADOR`. A líder voltou, registrou `2PC_ABORTO_PRESUMIDO`, e as reservas foram liberadas.
+- **Invariante:** soma 1850, nenhuma reserva.
+
+### Cenário 4: coordenador cai depois de decidir COMMIT
+
+- **O que foi feito:** a líder caiu logo depois de gravar COMMIT.
+- **Esperado:** ao voltar, ela entrega o COMMIT e a transferência se completa.
+- **Observado:** a líder registrou `2PC_DECISAO_COMMIT`, caiu, e o cliente recebeu 503. Depois do reinício, ela registrou `2PC_CONCLUIDA {'decisao': 'COMMIT'}`, e a conta 0 foi para 850 e a conta 1 para 700.
+- **Invariante:** soma 1850. A transferência aconteceu, mas o cliente viu um erro.
+
+### Cenário 5: o bloqueio do 2PC
+
+- **O que foi feito:** repetição do cenário 3 com o reinício automático da Agência 2 desligado, para ela continuar fora do ar.
+- **Esperado:** os participantes ficam bloqueados até o coordenador voltar.
+- **Observado:** as Agências 0 e 1 registraram `2PC_BLOQUEADA_AGUARDANDO_COORDENADOR`, a conta 0 ficou com R$ 100 reservados e um saque de R$ 900 recebeu 422. A Agência 1 registrou `TORNOU_LIDER`, mas não resolveu nada. Quando a Agência 2 voltou, registrou `2PC_ABORTO_PRESUMIDO` e a reserva foi liberada.
+- **Invariante:** soma 1850 ao final. A reserva ficou presa só enquanto o coordenador esteve fora.
+
+### 1. No cenário 2, por que não há inconsistência?
+
+Porque o voto SIM é só uma promessa, e nada foi aplicado. O coordenador decidiu ABORT, e o participante descobriu isso ao voltar, antes de liberar a reserva.
+
+### 2. O cenário 5 é falha de segurança ou de disponibilidade?
+
+De disponibilidade. O dinheiro não foi criado nem perdido, e os dois lados ficaram iguais. O que falha é o progresso: a transação não termina e o valor reservado fica preso.
+
+### 3. O cliente recebeu erro, mas a transferência aconteceu. Isso é aceitável?
+
+Só se o cliente tiver como descobrir o resultado real, senão ele tenta de novo e transfere duas vezes. Por isso existe a consulta `GET /transferencias/{id}` e o comprovante da Parte F, e repetir o pedido com o mesmo `idOperacao` devolve o resultado já decidido.
+
+### 4. Quem resolve as transações da líder antiga?
+
+O código não cobre esse caso: só a líder antiga resolve, porque os participantes continuam perguntando à agência que coordenou. A nova líder não conhece essas transações. Para resolver isso, seria preciso replicar as decisões entre as agências, como fazem o Paxos e o Raft.
+
+## Parte E — Observabilidade das transações
+
+### Decisões de implementação
+
+O script foi feito em Python, como os outros da pasta, e também mostra a soma dos saldos e dos valores reservados. Depois de uma transferência bem-sucedida, a Agência 2 mostrou a coordenação em `CONCLUIDA` com COMMIT, e as agências das duas contas mostraram o débito e o crédito em `COMMITADO`. Durante o bloqueio, ele mostrou as participações em `PREPARADO` nas Agências 0 e 1, R$ 100 reservados e a Agência 2 fora do ar.
+
+### 1. O estado só cresce. Isso é um problema?
+
+Sim, porque o arquivo é reescrito inteiro a cada mudança e fica cada vez mais lento. Uma solução é apagar as transações concluídas depois de um prazo, mas só depois de todos os participantes confirmarem, senão o coordenador responderia ABORT a uma transação que terminou em COMMIT.
+
+### 2. Quando o vetor ajuda mais que o horário de parede?
+
+Quando é preciso saber se um evento de uma agência foi causado por outro de outra agência, como um COMMIT aplicado depois da decisão da líder. Os relógios das máquinas podem estar dessincronizados, e o vetor mostra a relação de causa com certeza.
+
+## Parte F — Nuvem local com LocalStack
+
+### Decisões de implementação
+
+A coordenadora publica o resultado no SNS em segundo plano, sem atrasar o 2PC. As duas Lambdas foram escritas em Python, e cada pacote leva só o `handler.py`.
+
+No teste no LocalStack, as transferências com COMMIT e com ABORT geraram o comprovante no S3 e no DynamoDB, e a API devolveu esse comprovante pelo `txId`. Com o LocalStack parado, a transferência concluiu normalmente e o log registrou `NUVEM_PUBLICACAO_FALHOU`. Quando o LocalStack voltou, o comprovante dela não existia, porque a publicação não é repetida e o LocalStack volta vazio. Os cenários 2 e 3 da Parte D repetidos com o SNS ativo tiveram o mesmo resultado de antes.
+
+### 1. Onde a gerar-comprovante é idempotente?
+
+No `put_item` com `ConditionExpression="attribute_not_exists(txId)"`, que ignora a segunda gravação do mesmo `txId`, e no S3, que usa o `txId` como nome do arquivo. Isso importa quando a Lambda grava o comprovante, mas cai antes de confirmar a mensagem. No teste, publicar o mesmo evento de novo não criou outro item.
+
+### 2. Por que batchItemFailures em vez de lançar exceção?
+
+Uma exceção faz o lote inteiro voltar para a fila, e as mensagens que já deram certo seriam processadas de novo. Com `batchItemFailures`, só a mensagem que falhou volta.
+
+### 3. E se a coordenadora cair entre decidir e publicar?
+
+O comprovante nunca é gerado, o que é um problema quando ele é a forma de o cliente saber o resultado. Com o padrão outbox, o evento seria gravado junto com a decisão e publicado depois, mesmo que a agência caísse no meio.
+
+### 4. Containers para a coordenação, serverless para o comprovante
+
+A coordenação precisa de estado em disco, de tarefas sempre rodando e de endereço fixo, o que combina com containers, que custam mesmo parados e escalam manualmente. O comprovante é uma tarefa curta e disparada por evento, que combina com serverless: escala sozinho e só custa quando roda, mas a primeira execução demora. O 2PC numa Lambda seria uma má ideia, porque ela não guarda estado e pode ser encerrada a qualquer momento.
+
+### 5. Onde a AWS real pode se comportar diferente?
+
+Principalmente nas permissões, porque o LocalStack aceita qualquer papel e a AWS exige políticas IAM para cada acesso. Também mudam os limites, a latência e o custo de cada serviço.
+
+## Funcionalidade adicional escolhida — Seção 2.1
+
+A funcionalidade escolhida foi o endpoint de saúde. Ela foi escolhida porque, com as agências em containers, o Docker só sabia se o processo existia, não se a agência estava respondendo. O `GET /saude` mostra a líder, as transações em dúvida e os prazos do 2PC, e é usado no healthcheck do Docker Compose. No teste, as três agências apareceram como `healthy`.
+
+Além da funcionalidade escolhida, foram implementados outros recursos complementares.
+
+### Prazos do 2PC configuráveis
+
+O timeout dos votos e os intervalos de resolução e de reentrega podem ser alterados por variáveis de ambiente.
+
+### Dead-letter queue na fila de comprovantes
+
+Uma mensagem que a Lambda não consegue processar é tentada três vezes e depois vai para a fila `comprovantes-dlq`. No teste, uma mensagem inválida chegou à DLQ depois das três tentativas.
+
+### Terminal web com o resultado do 2PC
+
+O comando `transferir` mostra se a transferência terminou com COMMIT, e o `situacao` mostra se ela foi efetivada ou abortada.
+
+## Declaração de uso de IA
+
+Foi utilizada IA para apoiar a implementação do Sprint 4, a captura das evidências e a revisão das respostas.
