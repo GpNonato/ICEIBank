@@ -10,7 +10,11 @@ VARIAVEIS="Variables={BUCKET=iceibank-comprovantes,TABELA=comprovantes}"
 
 echo "Criando tópico SNS, fila SQS e a inscrição entre eles..."
 awslocal sns create-topic --name iceibank-transferencias-concluidas
-awslocal sqs create-queue --queue-name comprovantes
+# Dead-letter queue: uma mensagem que a Lambda não consegue processar volta para a
+# fila; depois de 3 recebimentos sem sucesso, o SQS a move para comprovantes-dlq,
+# onde fica guardada para inspeção em vez de ser tentada para sempre.
+awslocal sqs create-queue --queue-name comprovantes-dlq
+awslocal sqs create-queue --queue-name comprovantes   --attributes '{"RedrivePolicy":"{\"deadLetterTargetArn\":\"arn:aws:sqs:'$REGIAO':'$CONTA':comprovantes-dlq\",\"maxReceiveCount\":\"3\"}"}'
 awslocal sns subscribe \
   --topic-arn arn:aws:sns:$REGIAO:$CONTA:iceibank-transferencias-concluidas \
   --protocol sqs \
@@ -68,4 +72,5 @@ awslocal apigateway put-integration --rest-api-id "$API_ID" --resource-id "$TXID
 awslocal apigateway create-deployment --rest-api-id "$API_ID" --stage-name dev
 
 echo "Pronto."
+echo "Mensagens mortas: awslocal sqs receive-message --queue-url http://localhost:4566/$CONTA/comprovantes-dlq"
 echo "Consulta de comprovantes: http://localhost:4566/restapis/$API_ID/dev/_user_request_/comprovantes/<txId>"
