@@ -14,8 +14,8 @@
     ['saldo <conta>', 'mostra titular, agência e saldo atual'],
     ['depositar <conta> <valor>', 'credita um valor na conta'],
     ['sacar <conta> <valor>', 'debita um valor da conta'],
-    ['transferir <origem> <destino> <valor> [id-operacao]', 'faz transferência local ou entre agências'],
-    ['situacao <id-operacao>', 'mostra se o crédito de uma transferência foi confirmado'],
+    ['transferir <origem> <destino> <valor> [id-operacao]', 'transferência atômica (2PC coordenado pela líder)'],
+    ['situacao <id-operacao>', 'mostra o resultado (COMMIT/ABORT) de uma transferência'],
     ['criar <conta> <nome> <saldo>', 'abre uma conta na agência conectada'],
     ['historico <conta>', 'lista os eventos registrados para uma conta'],
     ['limites', 'mostra os limites de saque, transferência e saldo baixo'],
@@ -402,14 +402,14 @@
             idOrigem: Number(origem), idDestino: Number(destino), valor: v, idOperacao: idOperacao
           });
         } catch (erro) {
-          if (erro instanceof ErroApi && erro.status === 400 && /saldo insuficiente/i.test(erro.message)) {
+          if (erro instanceof ErroApi && (erro.status === 400 || erro.status === 422) &&
+              /saldo insuficiente/i.test(erro.message)) {
             return avisarSaldoInsuficiente(origem);
           }
           throw erro;
         }
-        var situacao = agO === agD
-          ? 'concluída · local'
-          : 'publicada · entre agências · crédito assíncrono na agência ' + agD;
+        var situacao = 'concluída · 2PC (COMMIT) · ' +
+          (agO === agD ? 'mesma agência' : 'agências ' + agO + ' → ' + agD);
         if (resultadoTransferencia.repetida) {
           out('transferência repetida reconhecida · nenhum valor aplicado novamente', DIM);
         } else {
@@ -417,7 +417,7 @@
               ' · conta ' + origem + ' → conta ' + destino, DIM);
         }
         out('identificador: ' + resultadoTransferencia.idOperacao, DIM);
-        if (agO !== agD) out('acompanhe a confirmação com: situacao ' + resultadoTransferencia.idOperacao, DIM);
+        out('consulte depois com: situacao ' + resultadoTransferencia.idOperacao, DIM);
         var saldo = await saldoDisponivel(origem);
         if (saldo !== null) out(money(saldo));
       });
@@ -490,8 +490,7 @@
           transferencia = await api('GET', '/transferencias/' + encodeURIComponent(idSituacao));
         } catch (erro) {
           if (erro instanceof ErroApi && erro.status === 404) {
-            return out('! transferência ' + idSituacao + ' não encontrada na agência ' + estado.agencia +
-                       ' — consulte na agência de origem');
+            return out('! transferência ' + idSituacao + ' não encontrada (a líder que a coordenou está fora do ar?)');
           }
           throw erro;
         }

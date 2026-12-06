@@ -1,223 +1,139 @@
-from uuid import uuid4
-
+import httpx
 from fastapi import HTTPException, Request
+from fastapi.responses import JSONResponse
 
-from ..config import LIMITE_TRANSFERENCIA, agencia_responsavel, formatar_reais
+from ..config import LIMITE_TRANSFERENCIA, formatar_reais, obter_agencia
 from ..models import TransferenciaEntrada
-from ..services import mensageria
-from ..services.alertas import verificar_saldo_baixo
+from ..services.clienteInterno import cliente_interno
 
 
-def resultado_anterior(estado, id_operacao: str):
-    registro = estado.transferencias_processadas.get(id_operacao)
-    if registro is None:
-        return None
-    if registro["status"] == "concluida":
-        return {**registro["resposta"], "repetida": True}
-    raise HTTPException(409, "Transferência com este identificador está em processamento.")
+# Prazo para a líder concluir a transação quando o pedido é encaminhado a ela.
+TIMEOUT_ENCAMINHAMENTO_SEGUNDOS = 15
 
 
-async def transferir(dados: TransferenciaEntrada, request: Request):
-    estado = request.app.state
-    id_operacao = dados.idOperacao or str(uuid4())
-    anterior = resultado_anterior(estado, id_operacao)
-    if anterior is not None:
-        return anterior
+def _resposta(status: int, corpo: dict) -> JSONResponse:
+    return JSONResponse(status_code=status, content=corpo, media_type="application/json; charset=utf-8")
 
-    conta_origem = estado.contas.get(dados.idOrigem)
-    if conta_origem is None:
-        raise HTTPException(404, "Conta de origem não encontrada nesta agência.")
+
+def _corpo_do_resultado(resumo: dict, repetida: bool = False) -> tuple[int, dict]:
+    """Traduz o resumo do coordenador para o que o cliente recebe.
+
+    200 com COMMIT se concluiu; 422 com ABORT e os motivos se foi abortada. O campo
+    "erro" no 422 é o que o frontend e o app Flutter exibem.
+    """
+    if resumo["resultado"] == "COMMIT":
+        return 200, {**resumo, "mensagem": "Transferência concluída (2PC: COMMIT).", "repetida": repetida}
+    motivos = "; ".join(m for m in resumo["motivos"] if m) or "transação abortada"
+    return 422, {**resumo, "erro": f"Transferência não realizada: {motivos}", "repetida": repetida}
+
+
+async def executar_transferencia(estado, dados: TransferenciaEntrada) -> tuple[int, dict]:
+    """Qualquer agência recebe o pedido do cliente, mas quem COORDENA o 2PC é sempre
+    a líder eleita pelo Bully. Se esta agência não for a líder, encaminha o pedido."""
     if dados.valor <= 0:
         raise HTTPException(400, "O valor da transferência deve ser positivo.")
     if dados.valor > LIMITE_TRANSFERENCIA:
         raise HTTPException(
-            400,
-            f"Limite de transferência por operação: R$ {formatar_reais(LIMITE_TRANSFERENCIA)}.",
+            400, f"Limite de transferência por operação: R$ {formatar_reais(LIMITE_TRANSFERENCIA)}.",
         )
-    if conta_origem["saldo"] < dados.valor:
-        raise HTTPException(400, "Saldo insuficiente.")
+    if dados.idOrigem == dados.idDestino:
+        raise HTTPException(400, "Origem e destino devem ser diferentes.")
 
-    agencia_destino = agencia_responsavel(dados.idDestino)
-    detalhes = {
-        "idOrigem": dados.idOrigem,
-        "idDestino": dados.idDestino,
-        "valor": dados.valor,
-        "idOperacao": id_operacao,
-    }
-    # Os detalhes ficam guardados antes de publicar: a confirmação do destino pode
-    # ser consumida enquanto esta requisição ainda aguarda o ack do broker.
-    estado.transferencias_processadas[id_operacao] = {"status": "processando", "detalhes": detalhes}
-    timestamp_debito = estado.relogio.evento_local()
-    conta_origem["saldo"] -= dados.valor
-    estado.registro.registrar("TRANSFERENCIA_DEBITO", timestamp_debito, detalhes)
+    lider = estado.bully.obter_lider_atual()
+    if lider is None:
+        raise HTTPException(503, "Sem líder eleito no momento. Tente novamente.")
+    if lider == estado.id_agencia:
+        return await coordenar_aqui(estado, dados)
 
-    if agencia_destino == estado.id_agencia:
-        conta_destino = estado.contas.get(dados.idDestino)
-        if conta_destino is None:
-            conta_origem["saldo"] += dados.valor
-            estado.transferencias_processadas.pop(id_operacao, None)
-            raise HTTPException(404, "Conta de destino não encontrada.")
-        timestamp_credito = estado.relogio.evento_local()
-        conta_destino["saldo"] += dados.valor
-        estado.registro.registrar("TRANSFERENCIA_CREDITO", timestamp_credito, detalhes)
-        await verificar_saldo_baixo(estado, conta_origem)
-        return concluir(
-            estado, id_operacao, "Transferência concluída (mesma agência).", "concluida", detalhes,
-        )
-
-    # Em vez de chamar a outra agência por REST (Sprint 1), a agência publica um
-    # evento na exchange. A agência de destino consome quando estiver disponível;
-    # se estiver fora do ar, a mensagem fica retida na fila durável.
-    timestamp_envio = estado.relogio.ao_enviar()
     try:
-        await mensageria.publicar(
-            f"agencia.{agencia_destino}.creditar",
-            {
-                "idConta": dados.idDestino,
-                "idOrigem": dados.idOrigem,
-                "valor": dados.valor,
-                "vetorEnvio": timestamp_envio,
-                "origemAgencia": estado.id_agencia,
-                "idOperacao": id_operacao,
-            },
-        )
-    except Exception as erro:
-        conta_origem["saldo"] += dados.valor
-        estado.transferencias_processadas.pop(id_operacao, None)
-        estado.registro.registrar(
-            "TRANSFERENCIA_FALHOU",
-            estado.relogio.evento_local(),
-            {**detalhes, "erro": "falha ao publicar no RabbitMQ; débito estornado"},
-        )
-        raise HTTPException(503, "Não foi possível publicar a transferência. Débito estornado.") from erro
-
-    estado.registro.registrar(
-        "TRANSFERENCIA_PUBLICADA",
-        timestamp_envio,
-        {**detalhes, "routingKey": f"agencia.{agencia_destino}.creditar"},
-    )
-    await verificar_saldo_baixo(estado, conta_origem)
-    return concluir(
-        estado,
-        id_operacao,
-        "Transferência publicada para a agência de destino (entrega assíncrona).",
-        "aguardando confirmação",
-        detalhes,
-    )
+        async with cliente_interno(TIMEOUT_ENCAMINHAMENTO_SEGUNDOS) as cliente:
+            resposta = await cliente.post(
+                f"{obter_agencia(lider)['url']}/2pc/coordenar", json=dados.model_dump(),
+            )
+        return resposta.status_code, resposta.json()
+    except (httpx.HTTPError, ValueError) as erro:
+        raise HTTPException(
+            503, "Coordenador indisponível. Nada foi aplicado ou o 2PC resolverá sozinho; tente novamente.",
+        ) from erro
 
 
-def concluir(estado, id_operacao: str, mensagem: str, situacao: str, detalhes: dict) -> dict:
-    resposta = {"mensagem": mensagem, "idOperacao": id_operacao, "repetida": False}
-    registro = estado.transferencias_processadas.setdefault(id_operacao, {})
-    registro.update({"status": "concluida", "resposta": resposta, "detalhes": detalhes})
-    # Se a confirmação já chegou, a situação atualizada por ela é mantida.
-    registro.setdefault("situacao", situacao)
-    return resposta
+async def coordenar_aqui(estado, dados: TransferenciaEntrada) -> tuple[int, dict]:
+    # Idempotência: o app reenvia a mesma transferência (mesmo idOperacao) quando a
+    # resposta se perde. A líder devolve o resultado já decidido em vez de transferir de novo.
+    if dados.idOperacao:
+        anterior = estado.coordenador.buscar_por_operacao(dados.idOperacao)
+        if anterior is not None:
+            if anterior["decisao"] is None:
+                raise HTTPException(409, "Transferência com este identificador está em processamento.")
+            return _corpo_do_resultado(estado.coordenador.resumo(anterior), repetida=True)
+
+    resumo = await estado.coordenador.coordenar(dados.idOrigem, dados.idDestino, dados.valor, dados.idOperacao)
+    return _corpo_do_resultado(resumo)
+
+
+async def transferir(dados: TransferenciaEntrada, request: Request):
+    status, corpo = await executar_transferencia(request.app.state, dados)
+    return _resposta(status, corpo)
+
+
+async def coordenar_a_requisicao(dados: TransferenciaEntrada, request: Request):
+    """Rota interna: outra agência pede para esta líder coordenar."""
+    estado = request.app.state
+    if estado.bully.obter_lider_atual() != estado.id_agencia:
+        raise HTTPException(409, "Esta agência não é a líder.")
+    status, corpo = await coordenar_aqui(estado, dados)
+    return _resposta(status, corpo)
+
+
+SITUACOES = {
+    "PREPARANDO": "em andamento (fase de votação)",
+    "DECIDIDA": "decidida, aguardando a confirmação de algum participante",
+    "CONCLUIDA": "concluída",
+}
+
+
+def _detalhes(estado, coord: dict) -> dict:
+    debito = next(p["operacao"] for p in coord["participantes"] if p["operacao"]["tipo"] == "DEBITO")
+    credito = next(p["operacao"] for p in coord["participantes"] if p["operacao"]["tipo"] == "CREDITO")
+    situacao = SITUACOES[coord["estado"]]
+    if coord["decisao"]:
+        situacao = f"{'efetivada' if coord['decisao'] == 'COMMIT' else 'abortada'} ({coord['decisao']}) · {situacao}"
+    return {
+        **estado.coordenador.resumo(coord),
+        "idOrigem": debito["idConta"],
+        "idDestino": credito["idConta"],
+        "valor": debito["valor"],
+        "estado": coord["estado"],
+        "situacao": situacao,
+        "coordenador": estado.id_agencia,
+    }
 
 
 async def consultar_transferencia(id_operacao: str, request: Request):
-    registro = request.app.state.transferencias_processadas.get(id_operacao)
-    if registro is None or registro["status"] != "concluida":
+    """Consulta pelo idOperacao (enviado pelo cliente) ou pelo txId (devolvido pelo 2PC).
+
+    Quem guarda o resultado é a agência que coordenou; se não for esta, pergunta à líder.
+    """
+    estado = request.app.state
+    coord = estado.duravel.coordenacoes.get(id_operacao) or estado.coordenador.buscar_por_operacao(id_operacao)
+    if coord is not None:
+        return _detalhes(estado, coord)
+
+    lider = estado.bully.obter_lider_atual()
+    if lider is not None and lider != estado.id_agencia:
+        try:
+            async with cliente_interno(TIMEOUT_ENCAMINHAMENTO_SEGUNDOS) as cliente:
+                resposta = await cliente.get(f"{obter_agencia(lider)['url']}/2pc/transferencias/{id_operacao}")
+            if resposta.status_code == 200:
+                return resposta.json()
+        except (httpx.HTTPError, ValueError):
+            pass
+    raise HTTPException(404, "Transferência não encontrada.")
+
+
+async def consultar_transferencia_interna(id_operacao: str, request: Request):
+    estado = request.app.state
+    coord = estado.duravel.coordenacoes.get(id_operacao) or estado.coordenador.buscar_por_operacao(id_operacao)
+    if coord is None:
         raise HTTPException(404, "Transferência não encontrada nesta agência.")
-    return {
-        **registro["detalhes"],
-        "situacao": registro["situacao"],
-        **({"motivo": registro["motivo"]} if "motivo" in registro else {}),
-    }
-
-
-async def processar_credito_remoto(estado, mensagem: dict) -> None:
-    timestamp = estado.relogio.ao_receber(mensagem["vetorEnvio"])
-    id_operacao = mensagem["idOperacao"]
-    detalhes = {
-        "idConta": mensagem["idConta"],
-        "valor": mensagem["valor"],
-        "origemAgencia": mensagem["origemAgencia"],
-        "idOperacao": id_operacao,
-    }
-    if id_operacao in estado.creditos_processados:
-        estado.registro.registrar("CREDITO_REMOTO_REPETIDO", timestamp, detalhes)
-        return
-
-    conta = estado.contas.get(mensagem["idConta"])
-    if conta is None:
-        estado.registro.registrar(
-            "CREDITO_REMOTO_FALHOU",
-            timestamp,
-            {**detalhes, "motivo": "conta não encontrada"},
-        )
-        # A mensagem volta para a fila; depois de esgotar as tentativas, o RabbitMQ
-        # a encaminha para a fila de mensagens mortas (ver descartar_mensagem).
-        raise mensageria.ErroProcessamento("conta não encontrada")
-
-    conta["saldo"] += mensagem["valor"]
-    estado.creditos_processados[id_operacao] = timestamp
-    estado.registro.registrar("TRANSFERENCIA_CREDITO_REMOTO", timestamp, detalhes)
-    await publicar_confirmacao(estado, mensagem, "creditado")
-
-
-async def descartar_mensagem(estado, routing_key: str, mensagem: dict | None, erro: Exception) -> None:
-    estado.registro.registrar(
-        "MENSAGEM_ENVIADA_DLQ",
-        estado.relogio.evento_local(),
-        {
-            "routingKey": routing_key,
-            "fila": mensageria.FILA_MORTAS,
-            "idConta": mensagem.get("idConta") if mensagem else None,
-            "idOperacao": mensagem.get("idOperacao") if mensagem else None,
-            "motivo": str(erro),
-        },
-    )
-    if mensagem and routing_key.endswith(".creditar"):
-        await publicar_confirmacao(estado, mensagem, "falhou", str(erro))
-
-
-async def publicar_confirmacao(estado, mensagem: dict, status: str, motivo: str | None = None) -> None:
-    chave = f"agencia.{mensagem['origemAgencia']}.confirmacao"
-    timestamp = estado.relogio.ao_enviar()
-    confirmacao = {
-        "idOperacao": mensagem["idOperacao"],
-        "idConta": mensagem["idConta"],
-        "valor": mensagem["valor"],
-        "status": status,
-        "agenciaDestino": estado.id_agencia,
-        "vetorEnvio": timestamp,
-        **({"motivo": motivo} if motivo else {}),
-    }
-    detalhes = {
-        "idConta": mensagem["idConta"],
-        "idOperacao": mensagem["idOperacao"],
-        "status": status,
-        "routingKey": chave,
-    }
-    try:
-        await mensageria.publicar(chave, confirmacao)
-    except Exception as erro:
-        # O crédito já foi tratado; a falha da confirmação não deve rejeitar a mensagem.
-        estado.registro.registrar(
-            "CONFIRMACAO_FALHOU", timestamp, {**detalhes, "erro": type(erro).__name__},
-        )
-        return
-    estado.registro.registrar("CONFIRMACAO_PUBLICADA", timestamp, detalhes)
-
-
-async def processar_confirmacao(estado, mensagem: dict) -> None:
-    timestamp = estado.relogio.ao_receber(mensagem["vetorEnvio"])
-    registro = estado.transferencias_processadas.get(mensagem["idOperacao"])
-    detalhes = {
-        **(registro["detalhes"] if registro else {"idDestino": mensagem["idConta"]}),
-        "idOperacao": mensagem["idOperacao"],
-        "agenciaDestino": mensagem["agenciaDestino"],
-    }
-    if mensagem["status"] == "creditado":
-        if registro:
-            registro["situacao"] = "creditada no destino"
-        estado.registro.registrar("CONFIRMACAO_CREDITO", timestamp, detalhes)
-        return
-
-    if registro:
-        registro["situacao"] = "crédito não aplicado no destino"
-        registro["motivo"] = mensagem.get("motivo")
-    estado.registro.registrar(
-        "CREDITO_NAO_CONFIRMADO", timestamp, {**detalhes, "motivo": mensagem.get("motivo")},
-    )
+    return _detalhes(estado, coord)

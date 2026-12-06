@@ -1,0 +1,69 @@
+services:
+  agencia-0:
+    build: &build
+      context: .
+      dockerfile: agencia/Dockerfile
+    environment: &comum
+      AGENCIA_ID: "0"
+      FALHA_2PC: "${FALHA_2PC_0:-}"
+      TOKEN_INTERNO: ${TOKEN_INTERNO:?defina TOKEN_INTERNO no arquivo .env}
+      # Mesmas portas de antes (OFFSET 42): o frontend e o app Flutter continuam funcionando.
+      PORTA_BASE: "4042"
+      AGENCIAS_HOSTS: agencia-0,agencia-1,agencia-2
+      # Prazos do 2PC (ms). Vazios usam os padrões: 2000, 3000 e 3000.
+      TIMEOUT_2PC_MS: ${TIMEOUT_2PC_MS:-2000}
+      INTERVALO_RESOLUCAO_MS: ${INTERVALO_RESOLUCAO_MS:-3000}
+      INTERVALO_REENTREGA_MS: ${INTERVALO_REENTREGA_MS:-3000}
+      # Opcional: alertas de saldo baixo e auditoria (CloudAMQP). Vazio desliga.
+      RABBITMQ_URL: ${RABBITMQ_URL:-}
+      # Nuvem local (Parte F). Com SNS_TOPIC_ARN vazio, a agência não publica eventos.
+      AWS_ENDPOINT_URL: http://localstack:4566
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      SNS_TOPIC_ARN: ${SNS_TOPIC_ARN:-}
+    ports: ["4042:4042"]
+    volumes: ["dados-0:/dados"]
+    restart: on-failure
+    healthcheck: &saude
+      # A imagem slim não tem curl: o próprio Python consulta GET /saude.
+      test: ["CMD", "python", "-c", "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%d/saude' % (4042 + int(os.environ['AGENCIA_ID'])), timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+  agencia-1:
+    build: *build
+    environment:
+      <<: *comum
+      AGENCIA_ID: "1"
+      FALHA_2PC: "${FALHA_2PC_1:-}"
+    ports: ["4043:4043"]
+    volumes: ["dados-1:/dados"]
+    restart: on-failure
+    healthcheck: *saude
+  agencia-2:
+    build: *build
+    environment:
+      <<: *comum
+      AGENCIA_ID: "2"
+      FALHA_2PC: "${FALHA_2PC_2:-}"
+    ports: ["4044:4044"]
+    volumes: ["dados-2:/dados"]
+    restart: on-failure
+    healthcheck: *saude
+  localstack:
+    profiles: ["nuvem"]   # só sobe com: docker compose --profile nuvem up
+    image: localstack/localstack
+    ports: ["4566:4566"]
+    environment:
+      LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock   # o LocalStack cria containers para executar as Lambdas
+      - ./localstack:/scripts:ro
+      - ./serverless/build:/serverless:ro
+
+volumes:
+  dados-0:
+  dados-1:
+  dados-2:

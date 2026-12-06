@@ -6,6 +6,7 @@ from threading import Lock
 import httpx
 
 from ..config import AGENCIAS, BULLY_HEARTBEAT_MS, BULLY_TIMEOUT_MS, obter_agencia
+from .clienteInterno import cliente_interno
 
 
 # Configuráveis por variável de ambiente (padrões: 1 s de timeout e heartbeat a cada 3 s).
@@ -49,7 +50,8 @@ class ServicoBully:
         return [agencia for agencia in AGENCIAS if agencia["id"] > self.id_agencia]
 
     def _cliente(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(trust_env=False, timeout=TIMEOUT_SEGUNDOS)
+        # As mensagens do Bully levam o token interno (rotas protegidas desde o Sprint 4).
+        return cliente_interno(TIMEOUT_SEGUNDOS)
 
     def _em_segundo_plano(self, corrotina) -> None:
         tarefa = asyncio.create_task(corrotina)
@@ -120,6 +122,17 @@ class ServicoBully:
         self._em_segundo_plano(self.iniciar_eleicao())
 
     def receber_coordenador(self, lider_id: int, vetor_recebido: list[int]) -> None:
+        # Regra do Bully: um líder com ID MENOR que o meu não vale. Isso acontece
+        # quando uma agência sobe antes das outras e se autoproclama líder, e o
+        # anúncio chega depois de eu (ID maior) já ter assumido. Em vez de aceitar,
+        # disputo a liderança (e venço, pois meu ID é maior).
+        if lider_id < self.id_agencia:
+            vetor = self.relogio.ao_receber(vetor_recebido)
+            self.registro.registrar(
+                "LIDER_MENOR_REJEITADO", vetor, {"liderId": lider_id, "agencia": self.id_agencia},
+            )
+            self._em_segundo_plano(self.iniciar_eleicao())
+            return
         with self._lock:
             self._lider_atual = lider_id
             self._registrar_historico(lider_id, f"anunciada pela Agência {lider_id}")

@@ -3,7 +3,7 @@ from . import mensageria
 
 
 async def verificar_saldo_baixo(estado, conta: dict) -> None:
-    if conta["saldo"] >= LIMITE_SALDO_BAIXO:
+    if conta["saldo"] >= LIMITE_SALDO_BAIXO or not mensageria.CONFIGURADO:
         return
 
     # Tópico separado do crédito: só quem assina "*.*.alerta.#" (ou "#") recebe o alerta.

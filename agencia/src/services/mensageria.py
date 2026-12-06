@@ -15,13 +15,17 @@ FILA_MORTAS = "fila-mensagens-mortas"
 MAX_TENTATIVAS = 3
 ESPERA_ENTRE_TENTATIVAS = 1.0
 
-if not RABBITMQ_URL:
+# A partir do Sprint 4 as transferências usam 2PC e não dependem mais do broker:
+# o RabbitMQ só carrega os alertas de saldo baixo e a auditoria. Sem RABBITMQ_URL a
+# agência sobe normalmente e essas notificações ficam desligadas.
+CONFIGURADO = bool(RABBITMQ_URL)
+if not CONFIGURADO:
     print(
-        "Defina RABBITMQ_URL (variável de ambiente ou arquivo agencia/.env) com a "
-        "URL AMQP da sua instância CloudAMQP antes de iniciar.",
+        "[Mensageria] RABBITMQ_URL não definida: alertas de saldo baixo e auditoria "
+        "desligados.",
         file=sys.stderr,
+        flush=True,
     )
-    sys.exit(1)
 
 _conexao: aio_pika.abc.AbstractRobustConnection | None = None
 _canal: aio_pika.abc.AbstractChannel | None = None
@@ -37,6 +41,8 @@ async def obter_exchange() -> aio_pika.abc.AbstractExchange:
     global _conexao, _canal, _exchange
     if _exchange is not None:
         return _exchange
+    if not CONFIGURADO:
+        raise RuntimeError("RabbitMQ não configurado (RABBITMQ_URL).")
     _conexao = await aio_pika.connect_robust(RABBITMQ_URL)
     _canal = await _conexao.channel()
     await _canal.set_qos(prefetch_count=1)

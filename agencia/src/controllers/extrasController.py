@@ -1,7 +1,16 @@
 import httpx
 from fastapi import HTTPException, Query, Request
 
-from ..config import AGENCIAS, LIMITE_SALDO_BAIXO, LIMITE_SAQUE, LIMITE_TRANSFERENCIA, agencia_responsavel
+from ..config import (
+    AGENCIAS,
+    INTERVALO_REENTREGA_MS,
+    INTERVALO_RESOLUCAO_MS,
+    LIMITE_SALDO_BAIXO,
+    LIMITE_SAQUE,
+    LIMITE_TRANSFERENCIA,
+    TIMEOUT_2PC_MS,
+    agencia_responsavel,
+)
 from ..services.authService import gerar_token_agencia
 
 
@@ -35,6 +44,38 @@ async def consultar_status(request: Request):
         "relogioVetorial": estado.relogio.obter_vetor_atual(),
         "quantidadeContas": len(estado.contas),
     }
+
+
+async def consultar_saude(request: Request):
+    """Endpoint público de saúde, usado pelo healthcheck do docker compose.
+
+    Responde 200 se a agência está no ar e consegue gravar o estado em disco;
+    também mostra a líder conhecida e quantas transações 2PC ainda não terminaram.
+    """
+    estado = request.app.state
+    try:
+        estado.duravel.salvar()
+        disco = "ok"
+    except OSError as erro:
+        disco = f"falha: {erro}"
+    em_duvida = sum(1 for p in estado.duravel.participacoes.values() if p["estado"] == "PREPARADO")
+    aguardando = sum(1 for c in estado.duravel.coordenacoes.values() if c["estado"] in ("PREPARANDO", "DECIDIDA"))
+    corpo = {
+        "agencia": estado.id_agencia,
+        "status": "ok" if disco == "ok" else "degradada",
+        "disco": disco,
+        "lider": estado.bully.obter_lider_atual(),
+        "transacoesEmDuvida": em_duvida,
+        "decisoesAguardandoConfirmacao": aguardando,
+        "prazos2pcMs": {
+            "timeout": TIMEOUT_2PC_MS,
+            "resolucao": INTERVALO_RESOLUCAO_MS,
+            "reentrega": INTERVALO_REENTREGA_MS,
+        },
+    }
+    if disco != "ok":
+        raise HTTPException(503, corpo["disco"])
+    return corpo
 
 
 async def listar_contas_internas(
