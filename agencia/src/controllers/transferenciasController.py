@@ -85,6 +85,30 @@ async def coordenar_a_requisicao(dados: TransferenciaEntrada, request: Request):
     return _resposta(status, corpo)
 
 
+SITUACOES = {
+    "PREPARANDO": "em andamento (fase de votação)",
+    "DECIDIDA": "decidida, aguardando a confirmação de algum participante",
+    "CONCLUIDA": "concluída",
+}
+
+
+def _detalhes(estado, coord: dict) -> dict:
+    debito = next(p["operacao"] for p in coord["participantes"] if p["operacao"]["tipo"] == "DEBITO")
+    credito = next(p["operacao"] for p in coord["participantes"] if p["operacao"]["tipo"] == "CREDITO")
+    situacao = SITUACOES[coord["estado"]]
+    if coord["decisao"]:
+        situacao = f"{'efetivada' if coord['decisao'] == 'COMMIT' else 'abortada'} ({coord['decisao']}) · {situacao}"
+    return {
+        **estado.coordenador.resumo(coord),
+        "idOrigem": debito["idConta"],
+        "idDestino": credito["idConta"],
+        "valor": debito["valor"],
+        "estado": coord["estado"],
+        "situacao": situacao,
+        "coordenador": estado.id_agencia,
+    }
+
+
 async def consultar_transferencia(id_operacao: str, request: Request):
     """Consulta pelo idOperacao (enviado pelo cliente) ou pelo txId (devolvido pelo 2PC).
 
@@ -93,7 +117,7 @@ async def consultar_transferencia(id_operacao: str, request: Request):
     estado = request.app.state
     coord = estado.duravel.coordenacoes.get(id_operacao) or estado.coordenador.buscar_por_operacao(id_operacao)
     if coord is not None:
-        return {**estado.coordenador.resumo(coord), "estado": coord["estado"], "coordenador": estado.id_agencia}
+        return _detalhes(estado, coord)
 
     lider = estado.bully.obter_lider_atual()
     if lider is not None and lider != estado.id_agencia:
@@ -112,4 +136,4 @@ async def consultar_transferencia_interna(id_operacao: str, request: Request):
     coord = estado.duravel.coordenacoes.get(id_operacao) or estado.coordenador.buscar_por_operacao(id_operacao)
     if coord is None:
         raise HTTPException(404, "Transferência não encontrada nesta agência.")
-    return {**estado.coordenador.resumo(coord), "estado": coord["estado"], "coordenador": estado.id_agencia}
+    return _detalhes(estado, coord)
