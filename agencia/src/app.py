@@ -25,6 +25,7 @@ from .services.alertas import verificar_saldo_baixo
 from .services.armazenamento import EstadoDuravel
 from .services.bullyService import ServicoBully
 from .services.coordenador import Coordenador
+from .services.eventosNuvem import EventosNuvem
 from .services.participante import Participante
 from .services.eventLog import RegistroEventos
 from .services.vectorClock import RelogioVetorial
@@ -79,7 +80,12 @@ app.state.participante = Participante(
     # segurar a resposta do participante.
     ao_debitar=lambda conta: asyncio.get_running_loop().create_task(verificar_saldo_baixo(app.state, conta)),
 )
-app.state.coordenador = Coordenador(id_agencia, app.state.relogio, app.state.registro, app.state.duravel)
+# Nuvem local (Parte F): publica o resultado de cada transferência no SNS, fora do
+# caminho crítico. Sem SNS_TOPIC_ARN, não faz nada.
+app.state.eventos_nuvem = EventosNuvem(id_agencia, app.state.relogio, app.state.registro)
+app.state.coordenador = Coordenador(
+    id_agencia, app.state.relogio, app.state.registro, app.state.duravel, app.state.eventos_nuvem,
+)
 
 # Recuperação ANTES de aceitar requisições: decide o destino das transações que esta
 # agência coordenava quando caiu (aborto presumido para as que não tinham decisão).

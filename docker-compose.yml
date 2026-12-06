@@ -39,6 +39,16 @@ services:
     ports: ["4044:4044"]
     volumes: ["dados-2:/dados"]
     restart: on-failure
+  localstack:
+    profiles: ["nuvem"]   # só sobe com: docker compose --profile nuvem up
+    image: localstack/localstack
+    ports: ["4566:4566"]
+    environment:
+      LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock   # o LocalStack cria containers para executar as Lambdas
+      - ./localstack:/scripts:ro
+      - ./serverless/build:/serverless:ro
 
 volumes:
   dados-0:
