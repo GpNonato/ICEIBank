@@ -21,6 +21,13 @@ services:
     ports: ["4042:4042"]
     volumes: ["dados-0:/dados"]
     restart: on-failure
+    healthcheck: &saude
+      # A imagem slim não tem curl: o próprio Python consulta GET /saude.
+      test: ["CMD", "python", "-c", "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%d/saude' % (4042 + int(os.environ['AGENCIA_ID'])), timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
   agencia-1:
     build: *build
     environment:
@@ -30,6 +37,7 @@ services:
     ports: ["4043:4043"]
     volumes: ["dados-1:/dados"]
     restart: on-failure
+    healthcheck: *saude
   agencia-2:
     build: *build
     environment:
@@ -39,6 +47,7 @@ services:
     ports: ["4044:4044"]
     volumes: ["dados-2:/dados"]
     restart: on-failure
+    healthcheck: *saude
   localstack:
     profiles: ["nuvem"]   # só sobe com: docker compose --profile nuvem up
     image: localstack/localstack

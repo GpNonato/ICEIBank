@@ -37,6 +37,33 @@ async def consultar_status(request: Request):
     }
 
 
+async def consultar_saude(request: Request):
+    """Endpoint público de saúde, usado pelo healthcheck do docker compose.
+
+    Responde 200 se a agência está no ar e consegue gravar o estado em disco;
+    também mostra a líder conhecida e quantas transações 2PC ainda não terminaram.
+    """
+    estado = request.app.state
+    try:
+        estado.duravel.salvar()
+        disco = "ok"
+    except OSError as erro:
+        disco = f"falha: {erro}"
+    em_duvida = sum(1 for p in estado.duravel.participacoes.values() if p["estado"] == "PREPARADO")
+    aguardando = sum(1 for c in estado.duravel.coordenacoes.values() if c["estado"] in ("PREPARANDO", "DECIDIDA"))
+    corpo = {
+        "agencia": estado.id_agencia,
+        "status": "ok" if disco == "ok" else "degradada",
+        "disco": disco,
+        "lider": estado.bully.obter_lider_atual(),
+        "transacoesEmDuvida": em_duvida,
+        "decisoesAguardandoConfirmacao": aguardando,
+    }
+    if disco != "ok":
+        raise HTTPException(503, corpo["disco"])
+    return corpo
+
+
 async def listar_contas_internas(
     nomeAluno: str,
     request: Request,

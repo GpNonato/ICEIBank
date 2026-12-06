@@ -18,6 +18,8 @@ protecao_agencia = [Depends(authService.validar_token_agencia)]
 protecao_interna = [Depends(authService.validar_token_interno)]
 
 router.add_api_route("/auth/login", authController.login, methods=["POST"])
+# Público: o healthcheck do docker compose não tem token.
+router.add_api_route("/saude", extrasController.consultar_saude, methods=["GET"])
 router.add_api_route(
     "/status", extrasController.consultar_status,
     methods=["GET"], dependencies=protecao_usuario,
