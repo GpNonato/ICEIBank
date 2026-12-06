@@ -17,11 +17,12 @@ RABBITMQ_URL = os.getenv("RABBITMQ_URL")
 BULLY_HEARTBEAT_MS = int(os.getenv("BULLY_HEARTBEAT_MS", "3000"))
 BULLY_TIMEOUT_MS = int(os.getenv("BULLY_TIMEOUT_MS", "1000"))
 
-# Two-Phase Commit: prazo para um participante responder (voto ou decisão) e
-# intervalo com que o participante em dúvida pergunta ao coordenador.
-TIMEOUT_2PC_MS = 2000
-INTERVALO_RESOLUCAO_MS = 3000
-INTERVALO_REENTREGA_MS = 3000
+# Two-Phase Commit (configuráveis por variável de ambiente): prazo para um
+# participante responder (voto ou decisão), intervalo com que o participante em
+# dúvida pergunta ao coordenador e intervalo de reentrega das decisões pendentes.
+TIMEOUT_2PC_MS = int(os.getenv("TIMEOUT_2PC_MS", "2000"))
+INTERVALO_RESOLUCAO_MS = int(os.getenv("INTERVALO_RESOLUCAO_MS", "3000"))
+INTERVALO_REENTREGA_MS = int(os.getenv("INTERVALO_REENTREGA_MS", "3000"))
 
 # Em containers, as agências se enxergam pelo nome do serviço (ex.: agencia-1).
 # Fora de containers, 127.0.0.1: no Windows, "localhost" tenta IPv6 (::1) antes e

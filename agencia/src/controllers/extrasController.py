@@ -1,7 +1,16 @@
 import httpx
 from fastapi import HTTPException, Query, Request
 
-from ..config import AGENCIAS, LIMITE_SALDO_BAIXO, LIMITE_SAQUE, LIMITE_TRANSFERENCIA, agencia_responsavel
+from ..config import (
+    AGENCIAS,
+    INTERVALO_REENTREGA_MS,
+    INTERVALO_RESOLUCAO_MS,
+    LIMITE_SALDO_BAIXO,
+    LIMITE_SAQUE,
+    LIMITE_TRANSFERENCIA,
+    TIMEOUT_2PC_MS,
+    agencia_responsavel,
+)
 from ..services.authService import gerar_token_agencia
 
 
@@ -58,6 +67,11 @@ async def consultar_saude(request: Request):
         "lider": estado.bully.obter_lider_atual(),
         "transacoesEmDuvida": em_duvida,
         "decisoesAguardandoConfirmacao": aguardando,
+        "prazos2pcMs": {
+            "timeout": TIMEOUT_2PC_MS,
+            "resolucao": INTERVALO_RESOLUCAO_MS,
+            "reentrega": INTERVALO_REENTREGA_MS,
+        },
     }
     if disco != "ok":
         raise HTTPException(503, corpo["disco"])

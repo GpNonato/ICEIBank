@@ -10,6 +10,10 @@ services:
       # Mesmas portas de antes (OFFSET 42): o frontend e o app Flutter continuam funcionando.
       PORTA_BASE: "4042"
       AGENCIAS_HOSTS: agencia-0,agencia-1,agencia-2
+      # Prazos do 2PC (ms). Vazios usam os padrões: 2000, 3000 e 3000.
+      TIMEOUT_2PC_MS: ${TIMEOUT_2PC_MS:-2000}
+      INTERVALO_RESOLUCAO_MS: ${INTERVALO_RESOLUCAO_MS:-3000}
+      INTERVALO_REENTREGA_MS: ${INTERVALO_REENTREGA_MS:-3000}
       # Opcional: alertas de saldo baixo e auditoria (CloudAMQP). Vazio desliga.
       RABBITMQ_URL: ${RABBITMQ_URL:-}
       # Nuvem local (Parte F). Com SNS_TOPIC_ARN vazio, a agência não publica eventos.
